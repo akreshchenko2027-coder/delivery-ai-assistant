@@ -4,6 +4,7 @@ from app.providers.mock import MockLLMProvider
 from app.providers.real import RealLLMProvider
 from app.telemetry import logger
 
+
 class LLMGateway:
     def __init__(self):
         if settings.llm_provider == "mock":
@@ -17,5 +18,6 @@ class LLMGateway:
     async def parse_order(self, text: str):
         logger.info(f"[Gateway] Делегування запиту провайдеру '{settings.llm_provider}'")
         return await self.provider.extract_order_data(text)
+
 
 gateway = LLMGateway()
