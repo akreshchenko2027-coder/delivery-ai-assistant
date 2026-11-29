@@ -1,10 +1,15 @@
-import urllib.parse
+﻿import sqlite3
+import time
 from typing import Optional
 from fastapi import HTTPException
 from app.orchestration import orchestrator
 from app.models import ParseOrderResponseData, PatchOrderRequest
 from app.storage import storage
 from app.settings import settings
+from app.cache import order_cache
+from app.geo import geo_verifier
+from app.providers.mock import ProviderException
+from app.telemetry import log_stage_event
 
 
 class OrderService:
@@ -18,20 +23,18 @@ class OrderService:
         cash_change_from: Optional[float],
         missing_fields: list,
         provider_kind: str,
+        maps_url: Optional[str] = None,
+        geo_verified: bool = True,
+        cached: bool = False,
         edited: bool = False,
         order_status: str = "awaiting_confirmation",
-        original_data: Optional[dict] = None
+        original_data: Optional[dict] = None,
     ) -> ParseOrderResponseData:
         total_price = round(sum(item.count * (item.price_per_item or 0.0) for item in items), 2)
 
         calculated_change = None
         if cash_change_from is not None and cash_change_from >= total_price:
             calculated_change = round(cash_change_from - total_price, 2)
-
-        maps_url = None
-        if address:
-            encoded_addr = urllib.parse.quote(address)
-            maps_url = f"https://www.google.com/maps/search/?api=1&query={encoded_addr}"
 
         computed_missing = list(missing_fields)
         if not address and "address" not in computed_missing:
@@ -51,28 +54,86 @@ class OrderService:
             maps_url=maps_url,
             missing_fields=computed_missing,
             provider_kind=provider_kind,
+            cached=cached,
+            geo_verified=geo_verified,
             checks={
                 "schema": True,
                 "domain": bool(address and items),
-                "anti_hallucination": True
+                "anti_hallucination": True,
             },
             edited=edited,
             order_status=order_status,
-            original_data=original_data
+            original_data=original_data,
         )
 
     async def process_order_request(
         self,
         request_id: str,
         text: str,
-        idempotency_key: Optional[str] = None
+        idempotency_key: Optional[str] = None,
+        bypass_cache: bool = False,
+        owner_id: str = "default",
     ) -> ParseOrderResponseData:
-        if idempotency_key:
-            existing = storage.get_by_idempotency_key(idempotency_key)
-            if existing:
-                return ParseOrderResponseData.model_validate(existing["data"])
+        req_deadline = time.monotonic() + settings.request_deadline_s
 
-        parsed_llm = await orchestrator.process_text(text)
+        # 1. Перевірка ключа ідемпотентності (захист від повторного запису при ретраях клієнта)
+        if idempotency_key:
+            try:
+                existing = storage.get_by_idempotency_key(idempotency_key)
+                if existing:
+                    log_stage_event(stage="idempotency", event="idempotency_hit", status="ok", cached=True)
+                    return ParseOrderResponseData.model_validate(existing["data"])
+            except sqlite3.Error:
+                raise ProviderException("storage_error", "Помилка читання сховища ідемпотентності", retryable=True)
+
+        # 2. Перевірка кешу результатів (з урахуванням моделі, версій промпта/схеми та owner_id)
+        cache_key = order_cache.build_key(
+            text=text,
+            model=settings.llm_model,
+            prompt_version=settings.prompt_version,
+            schema_version=settings.schema_version,
+            temperature=0.0,
+            owner_id=owner_id,
+        )
+        if not bypass_cache:
+            cached_dict = order_cache.get(cache_key)
+            if cached_dict is not None:
+                cached_data = ParseOrderResponseData.model_validate(cached_dict)
+                cached_data.cached = True
+                cached_data.provider_kind = "cache"
+                log_stage_event(
+                    stage="cache",
+                    event="order_cache_hit",
+                    provider="cache",
+                    provider_kind="cache",
+                    model=settings.llm_model,
+                    prompt_version=settings.prompt_version,
+                    schema_version=settings.schema_version,
+                    duration_ms=0.1,
+                    status="ok",
+                    cached=True,
+                    cost_usd=0.0,
+                    context_chars=len(text),
+                )
+                try:
+                    storage.save_order(request_id, text, cached_data.model_dump_json(), idempotency_key=idempotency_key)
+                except sqlite3.Error:
+                    raise ProviderException("storage_error", "Помилка збереження замовлення в БД", retryable=True)
+                return cached_data
+        else:
+            log_stage_event(stage="cache", event="order_cache_bypassed", status="ok", cached=False)
+
+        # 3. Виклик оркестратора / шлюзу моделі з передачею залишку спільного дедлайну
+        gw_result = await orchestrator.process_text(text, deadline=req_deadline)
+        parsed_llm = gw_result.output
+
+        # 4. Додатковий компонент (геоперевірка адреси) отримує залишок дедлайну
+        geo_res = await geo_verifier.verify_and_build_url(parsed_llm.address, deadline=req_deadline)
+
+        final_provider_kind = gw_result.provider_kind
+        if geo_res.degraded and final_provider_kind in ("main", "mock"):
+            final_provider_kind = "degraded"
+
         result_data = self._build_response_data(
             address=parsed_llm.address,
             customer_name=parsed_llm.customer_name,
@@ -81,10 +142,21 @@ class OrderService:
             payment_method=parsed_llm.payment_method,
             cash_change_from=parsed_llm.cash_change_from,
             missing_fields=parsed_llm.missing_fields,
-            provider_kind=settings.llm_provider
+            provider_kind=final_provider_kind,
+            maps_url=geo_res.maps_url,
+            geo_verified=geo_res.verified,
+            cached=False,
         )
 
-        storage.save_order(request_id, text, result_data.model_dump_json(), idempotency_key=idempotency_key)
+        # 5. Збереження у сховище та запис у кеш (помилки туди не потрапляють)
+        try:
+            storage.save_order(request_id, text, result_data.model_dump_json(), idempotency_key=idempotency_key)
+        except sqlite3.Error:
+            raise ProviderException("storage_error", "Помилка збереження замовлення в базу даних", retryable=True)
+
+        if gw_result.provider_kind in ("main", "mock", "fallback") and not geo_res.degraded:
+            order_cache.set(cache_key, result_data.model_dump(), owner_id=owner_id, order_id=request_id)
+
         return result_data
 
     def patch_order(self, request_id: str, patch: PatchOrderRequest) -> ParseOrderResponseData:
@@ -111,7 +183,7 @@ class OrderService:
         if new_payment == "cash" and new_cash is not None and new_cash < total_price:
             raise HTTPException(
                 status_code=422,
-                detail=[{"loc": ["body", "cash_change_from"], "msg": f"Сума готівки ({new_cash}) менша за вартість замовлення ({total_price})"}]
+                detail=[{"loc": ["body", "cash_change_from"], "msg": f"Сума готівки ({new_cash}) менша за вартість замовлення ({total_price})"}],
             )
 
         updated = self._build_response_data(
@@ -123,12 +195,17 @@ class OrderService:
             cash_change_from=new_cash,
             missing_fields=[],
             provider_kind=current.provider_kind,
+            maps_url=current.maps_url,
+            geo_verified=current.geo_verified,
+            cached=False,
             edited=True,
             order_status=record["order_status"],
-            original_data=record["original_data"]
+            original_data=record["original_data"],
         )
 
         storage.update_order(request_id, updated.model_dump_json())
+        # Інвалідація кешу при зміні даних замовлення
+        order_cache.invalidate_by_order_id(request_id)
         return updated
 
     def confirm_order(self, request_id: str) -> ParseOrderResponseData:

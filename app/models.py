@@ -1,4 +1,4 @@
-from typing import List, Optional, Literal, Dict, Any
+﻿from typing import List, Optional, Literal, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -31,6 +31,8 @@ StructuredOrderOutput = ParsedOrderLLM
 
 class ParseOrderRequest(BaseModel):
     text: str = Field(..., min_length=3, max_length=2000, description="Текст замовлення від клієнта")
+    bypass_cache: bool = Field(default=False, description="Обійти кеш при повторному запиті з інтерфейсу")
+    owner_id: str = Field(default="default", max_length=64, description="Ідентифікатор власника даних для ізоляції кешу")
 
 
 class ParseOrderResponseData(BaseModel):
@@ -45,6 +47,8 @@ class ParseOrderResponseData(BaseModel):
     maps_url: Optional[str]
     missing_fields: List[str]
     provider_kind: str = "mock"
+    cached: bool = False
+    geo_verified: bool = True
     checks: Dict[str, bool] = Field(default_factory=lambda: {"schema": True, "domain": True, "anti_hallucination": True})
     edited: bool = False
     order_status: str = "awaiting_confirmation"
@@ -74,6 +78,7 @@ class ErrorDetail(BaseModel):
     message: str
     retryable: bool
     request_id: str
+    retry_after_s: Optional[int] = None
 
 
 class ErrorResponse(BaseModel):

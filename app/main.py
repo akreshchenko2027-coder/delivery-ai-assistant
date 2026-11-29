@@ -1,8 +1,8 @@
-import time
+﻿import time
 import json
 import asyncio
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Dict, Tuple
 from fastapi import FastAPI, Request, Header, status, HTTPException
 from fastapi.responses import JSONResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -12,12 +12,19 @@ from app.models import (
     ParseOrderResponse,
     PatchOrderRequest,
     ErrorResponse,
-    ErrorDetail
+    ErrorDetail,
 )
 from app.service import order_service
 from app.storage import storage
 from app.providers.mock import ProviderException
-from app.telemetry import logger, set_request_id
+from app.reliability import (
+    main_breaker,
+    fallback_breaker,
+    geo_breaker,
+    user_rate_limiter,
+    budget_tracker,
+)
+from app.telemetry import logger, set_request_id, get_request_id, log_stage_event
 
 settings.validate_setup()
 start_time = time.time()
@@ -28,32 +35,99 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="Extract & Route Order Assistant API",
-    version=settings.app_version
+    version=settings.app_version,
 )
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# Закритий каталог видів помилок контракту: kind -> (HTTP_STATUS, default_retryable, default_retry_after, human_message)
+ERROR_CATALOG: Dict[str, Tuple[int, bool, Optional[int], str]] = {
+    "validation_error": (status.HTTP_422_UNPROCESSABLE_ENTITY, False, None, "Некоректні вхідні дані замовлення. Перевірте текст."),
+    "user_rate_limit": (status.HTTP_429_TOO_MANY_REQUESTS, True, 10, "Забагато запитів. Зачекайте перед наступною спробою."),
+    "budget_exceeded": (status.HTTP_429_TOO_MANY_REQUESTS, False, 3600, "Вичерпано денний ліміт витрат АІ-асистента."),
+    "rate_limit": (status.HTTP_429_TOO_MANY_REQUESTS, True, 5, "Сервіс розпізнавання перевантажений. Спробуйте ще раз."),
+    "timeout": (status.HTTP_504_GATEWAY_TIMEOUT, True, None, "Час очікування відповіді від моделі вичерпано."),
+    "provider_unavailable": (status.HTTP_503_SERVICE_UNAVAILABLE, True, 15, "АІ-сервіс тимчасово недоступний."),
+    "invalid_output": (status.HTTP_502_BAD_GATEWAY, True, None, "Модель повернула некоректну структуру замовлення."),
+    "auth": (status.HTTP_502_BAD_GATEWAY, False, None, "Помилка налаштування доступу до АІ-сервісу."),
+    "dependency_unavailable": (status.HTTP_503_SERVICE_UNAVAILABLE, True, 10, "Допоміжний сервіс перевірки адреси тимчасово недоступний."),
+    "storage_error": (status.HTTP_503_SERVICE_UNAVAILABLE, True, 5, "Помилка збереження замовлення в базу даних."),
+    "internal": (status.HTTP_500_INTERNAL_SERVER_ERROR, False, None, "Внутрішня помилка сервера. Зверніться до підтримки з ID запиту."),
+}
+
+
+def build_error_response(kind: str, request_id: str, custom_message: Optional[str] = None, retry_after_s: Optional[int] = None) -> tuple[int, dict, ErrorResponse]:
+    if kind not in ERROR_CATALOG:
+        kind = "internal"
+    http_status, retryable, default_ra, default_msg = ERROR_CATALOG[kind]
+    ra = retry_after_s if retry_after_s is not None else default_ra
+    headers = {"X-Request-ID": request_id}
+    if ra is not None:
+        headers["Retry-After"] = str(ra)
+    body = ErrorResponse(
+        error=ErrorDetail(
+            kind=kind,
+            message=custom_message or default_msg,
+            retryable=retryable,
+            request_id=request_id,
+            retry_after_s=ra,
+        )
+    )
+    return http_status, headers, body
 
 
 @app.middleware("http")
 async def telemetry_middleware(request: Request, call_next):
     req_id = request.headers.get("X-Request-ID")
     rid = set_request_id(req_id)
-    logger.info(f"[Controller] {request.method} {request.url.path}")
+    t0 = time.monotonic()
+    log_stage_event(stage="http_in", event=f"{request.method} {request.url.path}")
     response = await call_next(request)
     response.headers["X-Request-ID"] = rid
+    log_stage_event(
+        stage="http_out",
+        event=f"{request.method} {request.url.path}",
+        status=str(response.status_code),
+        duration_ms=round((time.monotonic() - t0) * 1000, 2),
+    )
     return response
 
 
 @app.get("/health")
 async def health_check():
+    # Не викликає модель — повертає поточний стан запобіжників та бюджету зі справжніх викликів
+    main_cb = main_breaker.status_dict()
+    fb_cb = fallback_breaker.status_dict()
+    geo_cb = geo_breaker.status_dict()
+    storage_ok = storage.is_healthy()
+    overall = "ok" if (storage_ok and main_cb["state"] != "open") else "degraded"
     return {
-        "status": "ok",
+        "status": overall,
         "version": settings.app_version,
-        "provider": settings.llm_provider,
-        "model": settings.llm_model,
+        "ai_enabled": settings.ai_enabled,
+        "provider": {
+            "name": settings.llm_provider,
+            "model": settings.llm_model,
+            "breaker": main_cb["state"],
+            "since": main_cb["since"],
+        },
+        "fallback_provider": {
+            "name": settings.llm_fallback_provider,
+            "model": settings.llm_fallback_model,
+            "breaker": fb_cb["state"],
+            "since": fb_cb["since"],
+        },
+        "dependencies": {
+            "geo_verifier": geo_cb,
+            "storage": "ok" if storage_ok else "error",
+        },
+        "budget": {
+            "spent_usd": budget_tracker.spent_usd,
+            "daily_limit_usd": budget_tracker.daily_limit_usd,
+        },
         "mode": "mock" if settings.llm_provider == "mock" else "real",
-        "storage": "ok" if storage.is_healthy() else "error",
-        "uptime_s": round(time.time() - start_time, 2)
+        "storage": "ok" if storage_ok else "error",
+        "uptime_s": round(time.time() - start_time, 2),
     }
 
 
@@ -66,10 +140,11 @@ async def get_ui_config():
         "max_length": text_props.get("maxLength", 2000),
         "provider": settings.llm_provider,
         "model": settings.llm_model,
+        "ai_enabled": settings.ai_enabled,
         "examples": [
             "Привезіть 2 піци маргарити на Соборну 12, кв 45. Тел 0971234567, готівка з 500 грн.",
-            "Замовлення: бургер класичний 1 шт, кола 0.5 на Небесної Сотні 4, оплата карткою."
-        ]
+            "Замовлення: бургер класичний 1 шт, кола 0.5 на Небесної Сотні 4, оплата карткою.",
+        ],
     }
 
 
@@ -81,61 +156,77 @@ async def ui_homepage():
     return "<h1>Файл інтерфейсу не знайдено</h1>"
 
 
+def _check_user_rate_limit(request: Request) -> None:
+    client_ip = request.client.host if request.client else "local"
+    allowed, retry_after = user_rate_limiter.check(client_ip)
+    if not allowed:
+        raise ProviderException(
+            "user_rate_limit",
+            "Перевищено ліміт запитів користувача за хвилину",
+            retryable=True,
+            retry_after_s=retry_after,
+        )
+
+
 @app.post("/api/v1/orders/parse", response_model=ParseOrderResponse)
 async def parse_order_endpoint(
+    request: Request,
     payload: ParseOrderRequest,
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key")
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    req_id = set_request_id()
-    result_data = await order_service.process_order_request(req_id, payload.text, idempotency_key=idempotency_key)
+    req_id = get_request_id()
+    _check_user_rate_limit(request)
+    result_data = await order_service.process_order_request(
+        req_id,
+        payload.text,
+        idempotency_key=idempotency_key,
+        bypass_cache=payload.bypass_cache,
+        owner_id=payload.owner_id,
+    )
     return ParseOrderResponse(
         request_id=req_id,
         status="success",
-        data=result_data
+        data=result_data,
     )
 
 
 @app.post("/api/v1/orders/parse/stream")
 async def parse_order_stream_endpoint(
+    request: Request,
     payload: ParseOrderRequest,
-    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key")
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
-    req_id = set_request_id()
+    req_id = get_request_id()
 
     async def event_generator():
-        yield f"event: stage\ndata: {json.dumps({'stage': 'validating_input', 'label': 'Перевірка вхідного тексту...'}, ensure_ascii=False)}\n\n"
-        await asyncio.sleep(0.05)
-        yield f"event: stage\ndata: {json.dumps({'stage': 'llm_extraction', 'label': 'Витяг параметрів замовлення...'}, ensure_ascii=False)}\n\n"
+        set_request_id(req_id)
         try:
-            result_data = await order_service.process_order_request(req_id, payload.text, idempotency_key=idempotency_key)
+            _check_user_rate_limit(request)
+            yield f"event: stage\ndata: {json.dumps({'stage': 'validating_input', 'label': 'Перевірка вхідного тексту...'}, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0.02)
+            yield f"event: stage\ndata: {json.dumps({'stage': 'llm_extraction', 'label': 'Витяг параметрів замовлення...'}, ensure_ascii=False)}\n\n"
+            result_data = await order_service.process_order_request(
+                req_id,
+                payload.text,
+                idempotency_key=idempotency_key,
+                bypass_cache=payload.bypass_cache,
+                owner_id=payload.owner_id,
+            )
             yield f"event: stage\ndata: {json.dumps({'stage': 'domain_validation', 'label': 'Перевірка правил та розрахунок суми...'}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.02)
             response_payload = ParseOrderResponse(
                 request_id=req_id,
                 status="success",
-                data=result_data
+                data=result_data,
             ).model_dump()
             yield f"event: result\ndata: {json.dumps(response_payload, ensure_ascii=False)}\n\n"
         except ProviderException as exc:
-            err_payload = ErrorResponse(
-                error=ErrorDetail(
-                    kind=exc.kind,
-                    message=exc.message,
-                    retryable=exc.retryable,
-                    request_id=req_id
-                )
-            ).model_dump()
-            yield f"event: error\ndata: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
-        except Exception as exc:
-            err_payload = ErrorResponse(
-                error=ErrorDetail(
-                    kind="invalid_output",
-                    message=str(exc),
-                    retryable=True,
-                    request_id=req_id
-                )
-            ).model_dump()
-            yield f"event: error\ndata: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
+            _, _, err_body = build_error_response(exc.kind, req_id, exc.message, exc.retry_after_s)
+            yield f"event: error\ndata: {json.dumps(err_body.model_dump(), ensure_ascii=False)}\n\n"
+        except Exception:
+            logger.exception("Unhandled error in SSE stream")
+            _, _, err_body = build_error_response("internal", req_id)
+            yield f"event: error\ndata: {json.dumps(err_body.model_dump(), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -157,7 +248,7 @@ async def get_order_endpoint(request_id: str):
     return ParseOrderResponse(
         request_id=request_id,
         status="success",
-        data=data
+        data=data,
     )
 
 
@@ -167,7 +258,7 @@ async def patch_order_endpoint(request_id: str, payload: PatchOrderRequest):
     return ParseOrderResponse(
         request_id=request_id,
         status="success",
-        data=updated_data
+        data=updated_data,
     )
 
 
@@ -177,30 +268,36 @@ async def confirm_order_endpoint(request_id: str):
     return ParseOrderResponse(
         request_id=request_id,
         status="confirmed",
-        data=confirmed_data
+        data=confirmed_data,
     )
 
 
 @app.exception_handler(ProviderException)
 async def provider_exception_handler(request: Request, exc: ProviderException):
-    req_id = set_request_id()
-    status_code = status.HTTP_503_SERVICE_UNAVAILABLE if exc.retryable else status.HTTP_400_BAD_REQUEST
-    headers = {}
-    if exc.kind == "rate_limit":
-        status_code = status.HTTP_429_TOO_MANY_REQUESTS
-        headers["Retry-After"] = "10"
-
-    logger.warning(f"[Controller] Error {exc.kind}: {exc.message}")
-
+    req_id = get_request_id()
+    http_status, headers, err_body = build_error_response(exc.kind, req_id, exc.message, exc.retry_after_s)
+    log_stage_event(
+        stage="error_handler",
+        event="handled_provider_error",
+        level="WARNING",
+        status=str(http_status),
+        kind=err_body.error.kind,
+        retryable=err_body.error.retryable,
+    )
     return JSONResponse(
-        status_code=status_code,
+        status_code=http_status,
         headers=headers,
-        content=ErrorResponse(
-            error=ErrorDetail(
-                kind=exc.kind,
-                message=exc.message,
-                retryable=exc.retryable,
-                request_id=req_id
-            )
-        ).model_dump()
+        content=err_body.model_dump(),
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    req_id = get_request_id()
+    logger.exception("Unhandled internal server exception")
+    http_status, headers, err_body = build_error_response("internal", req_id)
+    return JSONResponse(
+        status_code=http_status,
+        headers=headers,
+        content=err_body.model_dump(),
     )
