@@ -1,7 +1,7 @@
 ﻿import json
 import pytest
 from app.gateway import LLMGateway
-from app.providers.mock import MockProvider, ProviderException
+from app.providers.mock import MockLLMProvider, ProviderException
 from app.service import order_service
 
 
@@ -97,7 +97,7 @@ async def test_scenario_recorded_provider_replay(tmp_path):
         address=replay_payload["address"],
         customer_name=replay_payload["customer_name"],
         phone=replay_payload["phone"],
-        items=[MockProvider._to_item(i) for i in replay_payload["items"]] if hasattr(MockProvider, "_to_item") else [],
+        items=[MockLLMProvider._to_item(i) for i in replay_payload["items"]] if hasattr(MockLLMProvider, "_to_item") else [],
         payment_method=replay_payload["payment_method"],
         cash_change_from=replay_payload["cash_change_from"],
         missing_fields=replay_payload["missing_fields"],
@@ -143,4 +143,5 @@ def test_e2e_api_parse_patch_confirm_lifecycle(client):
     r_confirm = client.post(f"/api/v1/orders/{req_id}/confirm")
     assert r_confirm.status_code == 200
     assert r_confirm.json()["data"]["order_status"] == "confirmed"
+
 
