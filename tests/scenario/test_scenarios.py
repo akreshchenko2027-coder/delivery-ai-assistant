@@ -1,6 +1,7 @@
 ﻿import json
 import pytest
 from app.gateway import LLMGateway
+from app.main import ERROR_CATALOG
 from app.providers.mock import MockLLMProvider, ProviderException
 from app.service import order_service
 
@@ -143,5 +144,6 @@ def test_e2e_api_parse_patch_confirm_lifecycle(client):
     r_confirm = client.post(f"/api/v1/orders/{req_id}/confirm")
     assert r_confirm.status_code == 200
     assert r_confirm.json()["data"]["order_status"] == "confirmed"
+
 
 
