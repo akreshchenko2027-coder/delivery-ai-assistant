@@ -1,7 +1,6 @@
 ﻿import json
 from pathlib import Path
 from app.main import app
-from app.gateway import ERROR_CATALOG
 
 
 def test_openapi_matches_frozen_snapshot():
@@ -94,3 +93,4 @@ def test_confirm_requires_valid_order_data(client):
     # Спроба підтвердити замовлення з відсутніми обов'язковими полями має відхилятися (422)
     r_confirm = client.post(f"/api/v1/orders/{req_id}/confirm")
     assert r_confirm.status_code == 422
+
