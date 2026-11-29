@@ -10,3 +10,6 @@
   * Відхилено пропозицію передавати текст замовлення у полях журналу навіть у скороченому вигляді — залишено виключно довжину контексту context_chars та метадані стадій, щоб виключити витік телефонів та адрес.
   * Виправлено зворотну сумісність LLMGateway.provider для існуючих інтеграційних тестів (	est_e2e_flow.py, 	est_failures.py) та логіку інвалідації кешу після PATCH.
 * **Як перевірялось:** запущено python -m pytest (13/13 тестів пройдено, включно з перевіркою відсутності секретів і ПДн у logs/app.jsonl) та виконано порівняльний прогін python eval/analyze.py (seed=42).
+
+## Практична робота №20
+Зафіксовано залежності (requirements.txt, requirements-dev.txt, .python-version), додано перевірку конфігурації, DEMO_TOKEN, /version, app.init_data, Dockerfile, .dockerignore, scripts/smoke.py, docs/deployment.md та README.md.
