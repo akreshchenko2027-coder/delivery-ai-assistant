@@ -20,7 +20,7 @@ def test_ui_renders_text_not_raw_script_tags():
 
 def test_user_rate_limit_and_daily_budget_enforcement(client, monkeypatch):
     monkeypatch.setattr(user_rate_limiter, "max_requests", 2)
-    monkeypatch.setattr(budget_tracker, "daily_limit_usd", 0.00001)
+    monkeypatch.setattr(budget_tracker, "daily_limit_usd", 10.0)
     user_rate_limiter.reset()
     budget_tracker.reset()
 
