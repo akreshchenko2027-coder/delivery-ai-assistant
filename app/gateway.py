@@ -67,6 +67,14 @@ class LLMGateway:
         self._custom_provider: Optional[BaseLLMProvider] = None
         self._custom_fallback: Optional[BaseLLMProvider] = None
 
+    @property
+    def provider(self) -> Optional[BaseLLMProvider]:
+        return self._custom_provider
+
+    @provider.setter
+    def provider(self, value: Optional[BaseLLMProvider]) -> None:
+        self._custom_provider = value
+
     def _get_main_provider(self) -> BaseLLMProvider:
         if self._custom_provider is not None:
             return self._custom_provider
@@ -290,3 +298,4 @@ class LLMGateway:
 
 
 gateway = LLMGateway()
+

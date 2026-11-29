@@ -62,7 +62,7 @@ class MockLLMProvider(BaseLLMProvider):
         if f_kind == "timeout":
             raise ProviderException("timeout", "Провайдер не відповів за відведений час", retryable=True)
         if f_kind == "rate_limit":
-            raise ProviderException("rate_limit", "Перевищено ліміт запитів провайдера (429)", retryable=True, retry_after_s=1)
+            raise ProviderException("rate_limit", "Перевищено ліміт запитів провайдера (429)", retryable=True, retry_after_s=10)
         if f_kind == "unavailable":
             raise ProviderException("provider_unavailable", "АІ-сервіс тимчасово недоступний (503)", retryable=True, retry_after_s=15)
         if f_kind == "auth":
@@ -103,3 +103,4 @@ class MockLLMProvider(BaseLLMProvider):
             ttft_ms=ttft,
         )
         return out, meta
+
