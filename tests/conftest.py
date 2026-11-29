@@ -20,7 +20,7 @@ from app.settings import settings
 def clean_state(tmp_path, monkeypatch):
     db_path = tmp_path / "test_orders.db"
     monkeypatch.setattr(storage, "db_path", str(db_path))
-    storage.init_db()
+    storage._init_db()
 
     order_cache.clear()
     user_rate_limiter.reset()
