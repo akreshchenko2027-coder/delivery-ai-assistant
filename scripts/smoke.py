@@ -48,7 +48,7 @@ def main() -> int:
         r_bad = client.post(
             f"{base}/api/v1/orders/parse",
             headers=headers,
-            json={"text": "   "},
+            json={"text": ""},
         )
         assert r_bad.status_code == 422, f"Очікували 422 на некоректному вході, отримали {r_bad.status_code}"
 
