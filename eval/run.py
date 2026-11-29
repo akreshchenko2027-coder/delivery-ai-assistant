@@ -21,7 +21,7 @@ def _load_catalog() -> Dict[str, Any]:
     path = Path("eval/fixtures/catalog_notes.json")
     if not path.exists():
         return {"items": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def _build_effective_input(case: Dict[str, Any], catalog: Dict[str, Any]) -> str:
@@ -77,7 +77,7 @@ async def _run_single_attempt(case: Dict[str, Any], catalog: Dict[str, Any], att
 
 
 async def run_suite(target: str, cases_path: Path, k: int, label: str, kinds: Optional[List[str]]) -> Dict[str, Any]:
-    all_cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    all_cases = json.loads(cases_path.read_text(encoding="utf-8-sig"))
     if kinds:
         selected_cases = [c for c in all_cases if c.get("kind") in set(kinds)]
     else:
@@ -159,7 +159,7 @@ async def run_suite(target: str, cases_path: Path, k: int, label: str, kinds: Op
     runs_dir = Path("eval/runs")
     runs_dir.mkdir(parents=True, exist_ok=True)
     out_file = runs_dir / f"{label}.json"
-    out_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_file.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8-sig")
     return report
 
 
@@ -183,3 +183,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

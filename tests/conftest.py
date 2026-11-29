@@ -10,7 +10,7 @@ from app.reliability import (
     main_breaker,
     fallback_breaker,
     geo_breaker,
-    rate_limiter,
+    user_rate_limiter,
     budget_tracker,
 )
 from app.settings import settings
@@ -23,9 +23,8 @@ def clean_state(tmp_path, monkeypatch):
     storage.init_db()
 
     order_cache.clear()
-    rate_limiter._events.clear()
-    budget_tracker._spent_usd = 0.0
-    budget_tracker._day = ""
+    user_rate_limiter.reset()
+    budget_tracker.reset()
 
     for breaker in (main_breaker, fallback_breaker, geo_breaker):
         breaker.state = "closed"
@@ -50,4 +49,4 @@ def client():
 @pytest.fixture
 def catalog_fixture():
     path = Path("eval/fixtures/catalog_notes.json")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
