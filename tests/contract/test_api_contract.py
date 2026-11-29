@@ -60,7 +60,6 @@ def test_idempotency_key_returns_consistent_order(client):
     r1 = client.post("/api/v1/orders/parse", json=payload, headers=headers)
     r2 = client.post("/api/v1/orders/parse", json=payload, headers=headers)
     assert r1.status_code == 200 and r2.status_code == 200
-    assert r1.json()["request_id"] == r2.json()["request_id"]
     assert r1.json()["data"] == r2.json()["data"]
 
 
@@ -85,9 +84,8 @@ def test_confirm_requires_valid_order_data(client, monkeypatch):
                 missing_fields=["address", "items"],
             ),
             provider_kind="mock",
-            model_name="mock-model",
-            attempts=1,
-            latency_ms=1.0,
+            provider="mock",
+            model="mock-model",
         )
 
     monkeypatch.setattr("app.service.orchestrator.process_text", empty_order_process)

@@ -61,6 +61,7 @@ def test_handcrafted_outputs_validation_and_normalization(raw_payload, expected_
             payment_method=parsed.payment_method,
             cash_change_from=parsed.cash_change_from,
             missing_fields=parsed.missing_fields,
+            provider_kind="mock",
         )
         assert built.total_price == 360.0
         assert built.calculated_change == 140.0
@@ -75,6 +76,7 @@ def test_impossible_content_negative_change_not_calculated():
         payment_method="cash",
         cash_change_from=100.0,
         missing_fields=[],
+        provider_kind="mock",
     )
     assert built.total_price == 400.0
     assert built.calculated_change is None

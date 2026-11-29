@@ -57,9 +57,8 @@ async def test_scenario_recorded_provider_replay(monkeypatch):
         return GatewayResult(
             output=recorded_output,
             provider_kind="recorded",
-            model_name="recorded-fixture-v1",
-            attempts=1,
-            latency_ms=2.5,
+            provider="recorded",
+            model="recorded-fixture-v1",
         )
 
     monkeypatch.setattr("app.service.orchestrator.process_text", replay_process)
