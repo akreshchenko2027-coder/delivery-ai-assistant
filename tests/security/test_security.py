@@ -23,7 +23,7 @@ def test_ui_renders_text_not_raw_script_tags():
 def test_user_rate_limit_and_daily_budget_enforcement(client, monkeypatch):
     monkeypatch.setattr(settings, "user_rate_limit_per_min", 2)
     monkeypatch.setattr(settings, "daily_budget_usd", 0.0001)
-    user_rate_limiter._events.clear()
+    user_rate_limiter.reset()
     budget_tracker._spent_usd = 0.0
 
     payload = {"text": "вул. Соборна, 14. Піца 1 шт 180 грн, карткою, +380001112233."}
@@ -54,4 +54,6 @@ def test_no_hardcoded_api_keys_in_git_history():
     assert proc.returncode == 0
     # Типові шаблони реальних ключів AIza... або sk-... у комітах
     assert not re.search(r"AIza[0-9A-Za-z\-_]{20,}", proc.stdout)
+
+
 
