@@ -1,11 +1,16 @@
-﻿import os
-from pydantic import Field
+﻿from typing import List
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     app_version: str = "0.3.0-dev"
     environment: str = "development"
+    git_commit: str = Field(default="unknown")
+
+    # Доступ та CORS
+    demo_token: SecretStr = Field(default=SecretStr(""))
+    cors_origins: str = Field(default="http://localhost:8000,http://127.0.0.1:8000")
 
     # Вимикач АІ та версіонування
     ai_enabled: bool = Field(default=True)
@@ -15,7 +20,7 @@ class Settings(BaseSettings):
     # Основний і запасний провайдери
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="gemini-1.5-flash")
-    llm_api_key: str = Field(default="")
+    llm_api_key: SecretStr = Field(default=SecretStr(""))
     llm_fallback_provider: str = Field(default="none")
     llm_fallback_model: str = Field(default="gemini-1.5-flash-8b")
 
@@ -59,14 +64,20 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    def cors_origin_list(self) -> List[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
     def validate_setup(self):
         valid_providers = ["mock", "gemini"]
         if self.llm_provider not in valid_providers:
             raise ValueError(
                 f"Помилка конфігурації: Невідомий LLM_PROVIDER '{self.llm_provider}'. Допустимі: {valid_providers}"
             )
-        if self.llm_provider != "mock" and not self.llm_api_key:
+        api_key_val = self.llm_api_key.get_secret_value().strip()
+        if self.llm_provider != "mock" and not api_key_val:
             raise ValueError("Помилка конфігурації: LLM_API_KEY є обов'язковим, коли LLM_PROVIDER != 'mock'")
+        if self.environment == "production" and not self.demo_token.get_secret_value().strip():
+            raise ValueError("Помилка конфігурації: DEMO_TOKEN є обов'язковим у середовищі production")
 
 
 settings = Settings()

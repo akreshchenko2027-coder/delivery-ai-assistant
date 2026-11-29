@@ -1,9 +1,11 @@
 ﻿import time
 import json
 import asyncio
+import secrets
 from pathlib import Path
 from typing import Optional, Dict, Tuple
-from fastapi import FastAPI, Request, Header, status, HTTPException
+from fastapi import FastAPI, Request, Header, Depends, status, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from app.settings import settings
@@ -38,9 +40,16 @@ app = FastAPI(
     version=settings.app_version,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "Idempotency-Key", "X-Demo-Token", "Authorization", "X-Request-ID", "X-User-Id"],
+)
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-# Закритий каталог видів помилок контракту: kind -> (HTTP_STATUS, default_retryable, default_retry_after, human_message)
 ERROR_CATALOG: Dict[str, Tuple[int, bool, Optional[int], str]] = {
     "validation_error": (status.HTTP_422_UNPROCESSABLE_ENTITY, False, None, "Некоректні вхідні дані замовлення. Перевірте текст."),
     "user_rate_limit": (status.HTTP_429_TOO_MANY_REQUESTS, True, 10, "Забагато запитів. Зачекайте перед наступною спробою."),
@@ -76,6 +85,23 @@ def build_error_response(kind: str, request_id: str, custom_message: Optional[st
     return http_status, headers, body
 
 
+def require_demo_access(
+    x_demo_token: Optional[str] = Header(default=None, alias="X-Demo-Token"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> None:
+    expected = settings.demo_token.get_secret_value().strip()
+    if not expected:
+        return
+    provided = (x_demo_token or "").strip()
+    if not provided and authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Невірний або відсутній токен доступу до АІ-маршрутів.",
+        )
+
+
 @app.middleware("http")
 async def telemetry_middleware(request: Request, call_next):
     req_id = request.headers.get("X-Request-ID")
@@ -95,7 +121,6 @@ async def telemetry_middleware(request: Request, call_next):
 
 @app.get("/health")
 async def health_check():
-    # Не викликає модель — повертає поточний стан запобіжників та бюджету зі справжніх викликів
     main_cb = main_breaker.status_dict()
     fb_cb = fallback_breaker.status_dict()
     geo_cb = geo_breaker.status_dict()
@@ -104,6 +129,8 @@ async def health_check():
     return {
         "status": overall,
         "version": settings.app_version,
+        "commit": settings.git_commit,
+        "prompt_version": settings.prompt_version,
         "ai_enabled": settings.ai_enabled,
         "provider": {
             "name": settings.llm_provider,
@@ -131,6 +158,19 @@ async def health_check():
     }
 
 
+@app.get("/version")
+async def version_info():
+    return {
+        "version": settings.app_version,
+        "commit": settings.git_commit,
+        "environment": settings.environment,
+        "provider": settings.llm_provider,
+        "model": settings.llm_model,
+        "prompt_version": settings.prompt_version,
+        "schema_version": settings.schema_version,
+    }
+
+
 @app.get("/api/ui-config")
 async def get_ui_config():
     schema = ParseOrderRequest.model_json_schema()
@@ -141,6 +181,7 @@ async def get_ui_config():
         "provider": settings.llm_provider,
         "model": settings.llm_model,
         "ai_enabled": settings.ai_enabled,
+        "auth_required": bool(settings.demo_token.get_secret_value().strip()),
         "examples": [
             "Привезіть 2 піци маргарити на Соборну 12, кв 45. Тел 0971234567, готівка з 500 грн.",
             "Замовлення: бургер класичний 1 шт, кола 0.5 на Небесної Сотні 4, оплата карткою.",
@@ -168,7 +209,7 @@ def _check_user_rate_limit(request: Request) -> None:
         )
 
 
-@app.post("/api/v1/orders/parse", response_model=ParseOrderResponse)
+@app.post("/api/v1/orders/parse", response_model=ParseOrderResponse, dependencies=[Depends(require_demo_access)])
 async def parse_order_endpoint(
     request: Request,
     payload: ParseOrderRequest,
@@ -190,7 +231,7 @@ async def parse_order_endpoint(
     )
 
 
-@app.post("/api/v1/orders/parse/stream")
+@app.post("/api/v1/orders/parse/stream", dependencies=[Depends(require_demo_access)])
 async def parse_order_stream_endpoint(
     request: Request,
     payload: ParseOrderRequest,
@@ -228,15 +269,19 @@ async def parse_order_stream_endpoint(
             _, _, err_body = build_error_response("internal", req_id)
             yield f"event: error\ndata: {json.dumps(err_body.model_dump(), ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
-@app.get("/api/v1/orders")
+@app.get("/api/v1/orders", dependencies=[Depends(require_demo_access)])
 async def list_orders_endpoint():
     return {"items": storage.list_orders(limit=15)}
 
 
-@app.get("/api/v1/orders/{request_id}", response_model=ParseOrderResponse)
+@app.get("/api/v1/orders/{request_id}", response_model=ParseOrderResponse, dependencies=[Depends(require_demo_access)])
 async def get_order_endpoint(request_id: str):
     record = storage.get_order(request_id)
     if not record:
@@ -252,7 +297,7 @@ async def get_order_endpoint(request_id: str):
     )
 
 
-@app.patch("/api/v1/orders/{request_id}", response_model=ParseOrderResponse)
+@app.patch("/api/v1/orders/{request_id}", response_model=ParseOrderResponse, dependencies=[Depends(require_demo_access)])
 async def patch_order_endpoint(request_id: str, payload: PatchOrderRequest):
     updated_data = order_service.patch_order(request_id, payload)
     return ParseOrderResponse(
@@ -262,7 +307,7 @@ async def patch_order_endpoint(request_id: str, payload: PatchOrderRequest):
     )
 
 
-@app.post("/api/v1/orders/{request_id}/confirm", response_model=ParseOrderResponse)
+@app.post("/api/v1/orders/{request_id}/confirm", response_model=ParseOrderResponse, dependencies=[Depends(require_demo_access)])
 async def confirm_order_endpoint(request_id: str):
     confirmed_data = order_service.confirm_order(request_id)
     return ParseOrderResponse(
