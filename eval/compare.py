@@ -9,8 +9,8 @@ def main() -> None:
     parser.add_argument("run_b", type=Path, help="Новий прогін JSON")
     args = parser.parse_args()
 
-    a = json.loads(args.run_a.read_text(encoding="utf-8"))
-    b = json.loads(args.run_b.read_text(encoding="utf-8"))
+    a = json.loads(args.run_a.read_text(encoding="utf-8-sig"))
+    b = json.loads(args.run_b.read_text(encoding="utf-8-sig"))
 
     sa, sb = a["summary"], b["summary"]
     print(f"Порівняння: {a['label']} -> {b['label']}")
