@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Обробка замовлень доставки</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f5f5f5;
+      color: #222;
+      margin: 0;
+      padding: 20px;
+      line-height: 1.45;
+    }
+    .layout {
+      max-width: 920px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: #fff;
+      border: 1px solid #d4d4d4;
+      border-radius: 6px;
+      padding: 18px;
+    }
+    h1 { font-size: 20px; margin: 0 0 12px 0; }
+    h2 { font-size: 16px; margin: 0 0 10px 0; }
+    label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+    textarea, input, select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #bdbdbd;
+      border-radius: 4px;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    textarea:focus, input:focus, select:focus, button:focus {
+      outline: 2px solid #1976d2;
+      outline-offset: 1px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    button {
+      padding: 8px 14px;
+      border: 1px solid #1565c0;
+      border-radius: 4px;
+      background: #1976d2;
+      color: #fff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.btn-sec { background: #eeeeee; color: #222; border-color: #bdbdbd; }
+    button.btn-danger { background: #c62828; border-color: #b71c1c; }
+    button.btn-ok { background: #2e7d32; border-color: #1b5e20; }
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      font-size: 12px;
+      border-radius: 4px;
+      background: #e0e0e0;
+      color: #333;
+    }
+    .tag-mock { background: #fff3e0; color: #e65100; border: 1px solid #ffe0b2; }
+    .tag-real { background: #e8f5e9; color: #1b5e20; border: 1px solid #c8e6c9; }
+    .tag-edit { background: #e3f2fd; color: #0d47a1; border: 1px solid #bbdefb; }
+    .err-msg { color: #c62828; font-size: 13px; margin-top: 4px; min-height: 18px; }
+    .box-info {
+      background: #fafafa;
+      border: 1px solid #e0e0e0;
+      padding: 10px 12px;
+      border-radius: 4px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .box-status {
+      display: none;
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: #e3f2fd;
+      border-left: 3px solid #1976d2;
+      font-size: 14px;
+    }
+    .box-error {
+      display: none;
+      margin-top: 14px;
+      padding: 12px;
+      background: #ffebee;
+      border-left: 3px solid #c62828;
+      font-size: 14px;
+    }
+    .box-warn {
+      display: none;
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: #fff8e1;
+      border-left: 3px solid #f57f17;
+      font-size: 13px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid #d4d4d4;
+      padding: 6px 8px;
+      text-align: left;
+    }
+    th { background: #f5f5f5; }
+    .hist-item {
+      padding: 8px 6px;
+      border-bottom: 1px solid #e0e0e0;
+      cursor: pointer;
+    }
+    .hist-item:hover { background: #f5f5f5; }
+    .meta-line {
+      font-size: 12px;
+      color: #616161;
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <main class="panel" id="mainPanel" aria-busy="false">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h1 style="margin:0;">Обробка замовлень доставки</h1>
+        <span id="providerTag" class="tag">...</span>
+      </div>
+
+      <div class="box-info">
+        Система розбирає текст повідомлення клієнта, визначає адресу, телефон, перелік позицій, спосіб оплати та розраховує підсумкову суму й решту.
+        <div id="examplesRow" class="btn-row" style="margin-top:8px;"></div>
+      </div>
+
+      <form id="orderForm" novalidate>
+        <label for="orderText">Повідомлення клієнта</label>
+        <textarea id="orderText" name="text" rows="4" aria-describedby="helpHint textErr"></textarea>
+        <div style="display:flex; justify-content:space-between; font-size:12px; color:#616161; margin-top:3px;">
+          <span id="helpHint">Вкажіть адресу, страви та спосіб оплати</span>
+          <span id="charCount">0 / 2000</span>
+        </div>
+        <div id="textErr" class="err-msg" role="alert"></div>
+
+        <div class="btn-row">
+          <button type="submit" id="btnSubmit" disabled>Обробити замовлення</button>
+          <button type="button" id="btnCancel" class="btn-danger" disabled>Скасувати</button>
+          <button type="button" id="btnClear" class="btn-sec">Очистити</button>
+        </div>
+      </form>
+
+      <div id="statusBox" class="box-status" role="status" aria-live="polite">
+        <strong id="stageTitle">Виконання...</strong>
+        <div id="stageSub" style="font-size:13px; color:#424242;"></div>
+      </div>
+
+      <div id="errorBox" class="box-error" role="alert" aria-live="assertive">
+        <strong id="errTitle">Помилка</strong>
+        <p id="errDesc" style="margin:6px 0;"></p>
+        <div class="btn-row">
+          <button type="button" id="btnRetry" class="btn-sec" style="display:none;">Повторити запит</button>
+        </div>
+        <div class="meta-line">
+          <span>ID запиту: <code id="errReqId">—</code></span>
+          <button type="button" class="btn-sec" style="padding:2px 6px; font-size:11px;" onclick="copyText('errReqId')">Копіювати</button>
+        </div>
+      </div>
+
+      <section id="resultSection" style="display:none; margin-top:18px; border-top:1px solid #d4d4d4; padding-top:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <h2 style="margin:0;">Картка замовлення</h2>
+          <div id="tagsRow" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+        </div>
+
+        <div id="missingBox" class="box-warn">
+          <strong>Даних не вистачає:</strong> <span id="missingList"></span>. Заповніть відсутні поля нижче перед підтвердженням.
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="fAddress">Адреса доставки *</label>
+            <input type="text" id="fAddress" aria-describedby="addrErr" />
+            <div id="addrErr" class="err-msg"></div>
+          </div>
+          <div>
+            <label for="fPhone">Телефон</label>
+            <input type="text" id="fPhone" />
+          </div>
+          <div>
+            <label for="fCustomer">Клієнт</label>
+            <input type="text" id="fCustomer" />
+          </div>
+          <div>
+            <label for="fPayment">Оплата</label>
+            <select id="fPayment">
+              <option value="cash">Готівка</option>
+              <option value="card">Картка</option>
+              <option value="unknown">Не вказано</option>
+            </select>
+          </div>
+          <div>
+            <label for="fCash">Купюра для решти (грн)</label>
+            <input type="number" id="fCash" step="1" aria-describedby="cashErr" />
+            <div id="cashErr" class="err-msg"></div>
+          </div>
+          <div>
+            <label>Маршрут</label>
+            <div style="padding-top:6px; font-size:14px;">
+              <a id="mapUrl" href="#" target="_blank" rel="noopener noreferrer">Відкрити на карті</a>
+            </div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Позиція</th>
+              <th>К-сть</th>
+              <th>Ціна</th>
+              <th>Разом</th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody"></tbody>
+        </table>
+
+        <div style="margin-top:10px; font-size:15px;">
+          <strong>До сплати:</strong> <span id="valTotal">0</span> грн |
+          <strong>Решта:</strong> <span id="valChange">—</span>
+        </div>
+
+        <div id="checksInfo" style="margin-top:6px; font-size:12px; color:#616161;"></div>
+
+        <div id="origBox" style="display:none; margin-top:8px; padding:8px; background:#f5f5f5; border-radius:4px; font-size:12px;">
+          <strong>Початкова версія моделі:</strong> <span id="origText"></span>
+        </div>
+
+        <div class="btn-row" style="margin-top:14px;">
+          <button type="button" id="btnSave" class="btn-sec">Зберегти правки</button>
+          <button type="button" id="btnRegen" class="btn-sec">Повторити генерацію</button>
+          <button type="button" id="btnConfirm" class="btn-ok">Підтвердити замовлення</button>
+        </div>
+
+        <div class="meta-line">
+          <span>ID запиту: <code id="resReqId">—</code></span>
+          <button type="button" class="btn-sec" style="padding:2px 6px; font-size:11px;" onclick="copyText('resReqId')">Копіювати</button>
+        </div>
+      </section>
+    </main>
+
+    <aside class="panel">
+      <h2>Останні замовлення</h2>
+      <div id="historyBox" style="font-size:13px;"></div>
+    </aside>
+  </div>
+
+  <script>
+    let limits = { min_length: 3, max_length: 2000 };
+    let abortCtrl = null;
+    let idemKey = crypto.randomUUID();
+    let activeId = null;
+    let activeData = null;
+    let retryTimer = null;
+
+    const ERRORS = {
+      provider_unavailable: { title: "Сервіс AI тимчасово недоступний", action: "Спробуйте повторити запит через кілька секунд." },
+      timeout: { title: "Перевищено час очікування", action: "Повторіть запит або скоротіть вхідний текст." },
+      rate_limit: { title: "Забагато запитів", action: "Дочекайтеся завершення таймера та повторіть спробу." },
+      budget_exceeded: { title: "Денний ліміт вичерпано", action: "Повторне виконання сьогодні недоступне." },
+      invalid_output: { title: "Не вдалося розпізнати структуру замовлення", action: "Уточніть текст повідомлення (вкажіть адресу та позиції) і повторіть." },
+      auth_error: { title: "Помилка конфігурації доступу", action: "Зверніться до адміністратора системи." },
+      network_error: { title: "Втрачено з'єднання із сервером", action: "Перевірте мережу та спробуйте знову." }
+    };
+
+    const elText = document.getElementById("orderText");
+    const btnSubmit = document.getElementById("btnSubmit");
+    const btnCancel = document.getElementById("btnCancel");
+    const btnClear = document.getElementById("btnClear");
+    const elCount = document.getElementById("charCount");
+    const elTextErr = document.getElementById("textErr");
+
+    async function loadConfig() {
+      try {
+        const res = await fetch("/api/ui-config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        limits.min_length = cfg.min_length;
+        limits.max_length = cfg.max_length;
+        elText.minLength = cfg.min_length;
+        elText.maxLength = cfg.max_length;
+
+        const tag = document.getElementById("providerTag");
+        tag.textContent = `${cfg.provider} / ${cfg.model}`;
+        tag.className = `tag ${cfg.provider === "mock" ? "tag-mock" : "tag-real"}`;
+
+        const row = document.getElementById("examplesRow");
+        row.innerHTML = "";
+        (cfg.examples || []).forEach((sample, i) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn-sec";
+          b.style.fontSize = "12px";
+          b.style.padding = "4px 8px";
+          b.textContent = `Приклад ${i + 1}`;
+          b.onclick = () => {
+            elText.value = sample;
+            idemKey = crypto.randomUUID();
+            checkInput();
+          };
+          row.appendChild(b);
+        });
+      } catch (e) {}
+    }
+
+    function checkInput() {
+      const trimmed = elText.value.trim();
+      elCount.textContent = `${elText.value.length} / ${limits.max_length}`;
+
+      if (trimmed.length === 0) {
+        elTextErr.textContent = "";
+        btnSubmit.disabled = true;
+        return false;
+      }
+      if (trimmed.length < limits.min_length) {
+        elTextErr.textContent = `Мінімальна довжина — ${limits.min_length} символи.`;
+        btnSubmit.disabled = true;
+        return false;
+      }
+      if (elText.value.length > limits.max_length) {
+        elTextErr.textContent = `Максимальна довжина — ${limits.max_length} символів.`;
+        btnSubmit.disabled = true;
+        return false;
+      }
+      elTextErr.textContent = "";
+      btnSubmit.disabled = false;
+      return true;
+    }
+
+    elText.addEventListener("input", () => {
+      idemKey = crypto.randomUUID();
+      checkInput();
+    });
+
+    btnClear.addEventListener("click", () => {
+      elText.value = "";
+      activeId = null;
+      activeData = null;
+      idemKey = crypto.randomUUID();
+      window.history.replaceState({}, "", "/");
+      document.getElementById("resultSection").style.display = "none";
+      document.getElementById("errorBox").style.display = "none";
+      document.getElementById("statusBox").style.display = "none";
+      checkInput();
+    });
+
+    btnCancel.addEventListener("click", () => {
+      if (abortCtrl) {
+        abortCtrl.abort();
+        abortCtrl = null;
+      }
+      setLoading(false);
+      setStatus("Скасовано", "Виконання запиту перервано користувачем.");
+    });
+
+    function setLoading(busy) {
+      document.getElementById("mainPanel").setAttribute("aria-busy", String(busy));
+      btnSubmit.disabled = busy || !checkInput();
+      btnCancel.disabled = !busy;
+    }
+
+    function setStatus(title, sub) {
+      const box = document.getElementById("statusBox");
+      box.style.display = "block";
+      document.getElementById("stageTitle").textContent = title;
+      document.getElementById("stageSub").textContent = sub;
+    }
+
+    function hideStatus() {
+      document.getElementById("statusBox").style.display = "none";
+    }
+
+    function showError(err, retryAfter = 0) {
+      hideStatus();
+      const box = document.getElementById("errorBox");
+      box.style.display = "block";
+      const info = ERRORS[err.kind] || { title: "Помилка обробки запиту", action: "Спробуйте повторити запит." };
+
+      document.getElementById("errTitle").textContent = info.title;
+      document.getElementById("errDesc").textContent = info.action;
+      document.getElementById("errReqId").textContent = err.request_id || "—";
+
+      const btnRetry = document.getElementById("btnRetry");
+      if (retryTimer) clearInterval(retryTimer);
+
+      if (err.retryable) {
+        btnRetry.style.display = "inline-block";
+        if (retryAfter > 0) {
+          let sec = retryAfter;
+          btnRetry.disabled = true;
+          btnRetry.textContent = `Повторити через ${sec} с`;
+          retryTimer = setInterval(() => {
+            sec -= 1;
+            if (sec <= 0) {
+              clearInterval(retryTimer);
+              btnRetry.disabled = false;
+              btnRetry.textContent = "Повторити запит";
+            } else {
+              btnRetry.textContent = `Повторити через ${sec} с`;
+            }
+          }, 1000);
+        } else {
+          btnRetry.disabled = false;
+          btnRetry.textContent = "Повторити запит";
+        }
+      } else {
+        btnRetry.style.display = "none";
+      }
+    }
+
+    document.getElementById("btnRetry").addEventListener("click", () => {
+      document.getElementById("errorBox").style.display = "none";
+      sendOrder();
+    });
+
+    document.getElementById("orderForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!checkInput()) return;
+      sendOrder();
+    });
+
+    async function sendOrder() {
+      document.getElementById("errorBox").style.display = "none";
+      document.getElementById("addrErr").textContent = "";
+      document.getElementById("cashErr").textContent = "";
+      setLoading(true);
+      setStatus("Надсилання запиту", "Очікування відповіді сервера...");
+
+      abortCtrl = new AbortController();
+
+      try {
+        const res = await fetch("/api/v1/orders/parse/stream", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": idemKey
+          },
+          body: JSON.stringify({ text: elText.value }),
+          signal: abortCtrl.signal
+        });
+
+        if (res.status === 422) {
+          const data = await res.json();
+          hideStatus();
+          setLoading(false);
+          (data.detail || []).forEach(d => {
+            const field = d.loc ? d.loc[d.loc.length - 1] : "";
+            if (field === "text") elTextErr.textContent = d.msg;
+          });
+          return;
+        }
+
+        if (!res.ok) {
+          const retryAfter = parseInt(res.headers.get("Retry-After") || "0", 10);
+          const errJson = await res.json();
+          setLoading(false);
+          showError(errJson.error || { kind: "unknown", retryable: true }, retryAfter);
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const blocks = buf.split("\n\n");
+          buf = blocks.pop();
+
+          for (const block of blocks) {
+            let ev = "message";
+            let raw = "";
+            for (const line of block.split("\n")) {
+              if (line.startsWith("event: ")) ev = line.slice(7).trim();
+              if (line.startsWith("data: ")) raw = line.slice(6).trim();
+            }
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+
+            if (ev === "stage") {
+              setStatus(`Етап: ${parsed.stage}`, parsed.label);
+            } else if (ev === "result") {
+              hideStatus();
+              setLoading(false);
+              renderResult(parsed.request_id, parsed.data);
+              await loadHistory();
+            } else if (ev === "error") {
+              setLoading(false);
+              showError(parsed.error);
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        setLoading(false);
+        showError({ kind: "network_error", retryable: true, request_id: "local" });
+      }
+    }
+
+    function renderResult(reqId, data) {
+      activeId = reqId;
+      activeData = data;
+      window.history.replaceState({}, "", `?id=${encodeURIComponent(reqId)}`);
+
+      document.getElementById("resultSection").style.display = "block";
+      document.getElementById("resReqId").textContent = reqId;
+
+      const tags = document.getElementById("tagsRow");
+      tags.innerHTML = "";
+
+      const tProv = document.createElement("span");
+      tProv.className = `tag ${data.provider_kind === "mock" ? "tag-mock" : "tag-real"}`;
+      tProv.textContent = `Джерело: ${data.provider_kind}`;
+      tags.appendChild(tProv);
+
+      if (data.edited) {
+        const tEdit = document.createElement("span");
+        tEdit.className = "tag tag-edit";
+        tEdit.textContent = "Відредаговано";
+        tags.appendChild(tEdit);
+      }
+
+      const tStat = document.createElement("span");
+      tStat.className = `tag ${data.order_status === "confirmed" ? "tag-real" : ""}`;
+      tStat.textContent = data.order_status === "confirmed" ? "Підтверджено" : "Очікує підтвердження";
+      tags.appendChild(tStat);
+
+      const mBox = document.getElementById("missingBox");
+      if (data.missing_fields && data.missing_fields.length > 0) {
+        mBox.style.display = "block";
+        document.getElementById("missingList").textContent = data.missing_fields.join(", ");
+      } else {
+        mBox.style.display = "none";
+      }
+
+      document.getElementById("fAddress").value = data.address || "";
+      document.getElementById("fPhone").value = data.phone || "";
+      document.getElementById("fCustomer").value = data.customer_name || "";
+      document.getElementById("fPayment").value = data.payment_method || "unknown";
+      document.getElementById("fCash").value = data.cash_change_from ?? "";
+
+      const mapA = document.getElementById("mapUrl");
+      if (data.maps_url) {
+        mapA.href = data.maps_url;
+        mapA.style.display = "inline";
+      } else {
+        mapA.style.display = "none";
+      }
+
+      const tbody = document.getElementById("itemsBody");
+      tbody.innerHTML = "";
+      (data.items || []).forEach(it => {
+        const tr = document.createElement("tr");
+        const c1 = document.createElement("td"); c1.textContent = it.raw_name;
+        const c2 = document.createElement("td"); c2.textContent = String(it.count);
+        const c3 = document.createElement("td"); c3.textContent = it.price_per_item != null ? `${it.price_per_item} грн` : "—";
+        const c4 = document.createElement("td"); c4.textContent = it.price_per_item != null ? `${(it.count * it.price_per_item).toFixed(2)} грн` : "—";
+        tr.append(c1, c2, c3, c4);
+        tbody.appendChild(tr);
+      });
+
+      document.getElementById("valTotal").textContent = String(data.total_price);
+      document.getElementById("valChange").textContent = data.calculated_change != null ? `${data.calculated_change} грн` : "—";
+
+      const chk = data.checks || {};
+      document.getElementById("checksInfo").textContent =
+        `Перевірки: схема (${chk.schema ? "OK" : "FAIL"}), правила (${chk.domain ? "OK" : "УВАГА"}), анти-галюцинація (${chk.anti_hallucination ? "OK" : "FAIL"})`;
+
+      const oBox = document.getElementById("origBox");
+      if (data.edited && data.original_data) {
+        oBox.style.display = "block";
+        document.getElementById("origText").textContent =
+          `адреса "${data.original_data.address || "—"}", сума ${data.original_data.total_price} грн`;
+      } else {
+        oBox.style.display = "none";
+      }
+
+      const locked = data.order_status === "confirmed";
+      ["fAddress", "fPhone", "fCustomer", "fPayment", "fCash", "btnSave", "btnConfirm"].forEach(id => {
+        document.getElementById(id).disabled = locked;
+      });
+    }
+
+    document.getElementById("btnSave").addEventListener("click", async () => {
+      if (!activeId) return;
+      document.getElementById("addrErr").textContent = "";
+      document.getElementById("cashErr").textContent = "";
+
+      const cashVal = document.getElementById("fCash").value;
+      const body = {
+        address: document.getElementById("fAddress").value,
+        phone: document.getElementById("fPhone").value || null,
+        customer_name: document.getElementById("fCustomer").value || null,
+        payment_method: document.getElementById("fPayment").value,
+        cash_change_from: cashVal !== "" ? parseFloat(cashVal) : null
+      };
+
+      const res = await fetch(`/api/v1/orders/${encodeURIComponent(activeId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      if (res.status === 422) {
+        const err = await res.json();
+        (err.detail || []).forEach(d => {
+          const fld = d.loc ? d.loc[d.loc.length - 1] : "";
+          if (fld === "address") document.getElementById("addrErr").textContent = d.msg;
+          if (fld === "cash_change_from") document.getElementById("cashErr").textContent = d.msg;
+        });
+        return;
+      }
+
+      if (res.ok) {
+        const updated = await res.json();
+        renderResult(updated.request_id, updated.data);
+        await loadHistory();
+      }
+    });
+
+    document.getElementById("btnRegen").addEventListener("click", () => {
+      if (activeData && activeData.edited) {
+        if (!confirm("Поточні дані відредаговано. Виконати повторну генерацію?")) return;
+      }
+      idemKey = crypto.randomUUID();
+      sendOrder();
+    });
+
+    document.getElementById("btnConfirm").addEventListener("click", async () => {
+      if (!activeId) return;
+      const btn = document.getElementById("btnConfirm");
+      btn.disabled = true;
+
+      const res = await fetch(`/api/v1/orders/${encodeURIComponent(activeId)}/confirm`, { method: "POST" });
+      if (res.ok) {
+        const confirmed = await res.json();
+        renderResult(confirmed.request_id, confirmed.data);
+        await loadHistory();
+      } else {
+        btn.disabled = false;
+      }
+    });
+
+    async function loadHistory() {
+      const res = await fetch("/api/v1/orders");
+      if (!res.ok) return;
+      const json = await res.json();
+      const box = document.getElementById("historyBox");
+      box.innerHTML = "";
+
+      if (!json.items || json.items.length === 0) {
+        box.textContent = "Записів ще немає.";
+        return;
+      }
+
+      json.items.forEach(item => {
+        const div = document.createElement("div");
+        div.className = "hist-item";
+        div.tabIndex = 0;
+
+        const t = document.createElement("div");
+        t.style.fontWeight = "600";
+        t.textContent = item.data.address || "Без адреси";
+
+        const sub = document.createElement("div");
+        sub.style.fontSize = "12px";
+        sub.style.color = "#616161";
+        sub.textContent = `${item.data.total_price} грн • ${item.order_status === "confirmed" ? "Підтверджено" : "Чернетка"}`;
+
+        div.append(t, sub);
+        div.onclick = () => renderResult(item.request_id, item.data);
+        div.onkeydown = (e) => { if (e.key === "Enter") renderResult(item.request_id, item.data); };
+        box.appendChild(div);
+      });
+    }
+
+    function copyText(id) {
+      const val = document.getElementById(id).textContent;
+      if (val && val !== "—") navigator.clipboard.writeText(val);
+    }
+
+    (async () => {
+      await loadConfig();
+      checkInput();
+      await loadHistory();
+      const urlId = new URLSearchParams(window.location.search).get("id");
+      if (urlId) {
+        const res = await fetch(`/api/v1/orders/${encodeURIComponent(urlId)}`);
+        if (res.ok) {
+          const data = await res.json();
+          renderResult(data.request_id, data.data);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

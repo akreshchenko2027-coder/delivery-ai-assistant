@@ -189,6 +189,7 @@
       </div>
 
       <section id="resultSection" style="display:none; margin-top:18px; border-top:1px solid #d4d4d4; padding-top:14px;">
+        <div id="missingPromptBox" style="display:none; background:#fffbeb; border:1px solid #f59e0b; color:#92400e; padding:10px 12px; border-radius:6px; margin-bottom:12px; font-size:13px;"></div>
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
           <h2 style="margin:0;">Картка замовлення</h2>
           <div id="tagsRow" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
@@ -271,6 +272,11 @@
 
     <aside class="panel">
       <h2>Останні замовлення</h2>
+      <div style="display:flex; gap:6px; margin-bottom:8px;">
+        <input id="searchOrderId" type="text" placeholder="Пошук за ID (req-...)" style="flex:1; padding:6px 8px; font-size:12px;" />
+        <button id="btnSearchOrder" type="button" class="btn-sec" style="padding:6px 10px; font-size:12px;">Знайти</button>
+      </div>
+      <div id="searchOrderMsg" style="font-size:12px; color:#b91c1c; margin-bottom:8px; min-height:16px;"></div>
       <div id="historyBox" style="font-size:13px;"></div>
     </aside>
   </div>
@@ -724,6 +730,81 @@
         }
       }
     })();
+
+    async function searchOrderById() {
+      const inp = document.getElementById("searchOrderId");
+      const msg = document.getElementById("searchOrderMsg");
+      const q = (inp.value || "").trim();
+      msg.textContent = "";
+      if (!q) {
+        msg.textContent = "Введіть ID замовлення.";
+        return;
+      }
+      const res = await fetch(`/api/v1/orders/${encodeURIComponent(q)}`);
+      if (!res.ok) {
+        msg.textContent = res.status === 404
+          ? "Замовлення з таким ID не знайдено."
+          : "Помилка пошуку замовлення.";
+        return;
+      }
+      const data = await res.json();
+      renderResult(data.request_id, data.data);
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set("id", data.request_id);
+      window.history.replaceState({}, "", nextUrl);
+    }
+
+    function updateMissingPrompt(data) {
+      const box = document.getElementById("missingPromptBox");
+      if (!box) return;
+      const labels = {
+        customer_name: "ім'я клієнта",
+        address: "справжню адресу доставки",
+        payment_method: "спосіб оплати",
+        phone: "коректний номер телефону",
+        items: "позиції замовлення"
+      };
+      const missing = Array.isArray(data && data.missing_fields) ? data.missing_fields : [];
+      if (!missing.length) {
+        box.style.display = "none";
+        box.textContent = "";
+        return;
+      }
+
+      const notes = [];
+      const standardFields = missing
+        .filter(f => !["vague_order", "unavailable_items"].includes(f))
+        .map(f => labels[f] || f);
+
+      if (standardFields.length) {
+        notes.push(`будь ласка, вкажіть ${standardFields.join(", ")}.`);
+      }
+      if (missing.includes("vague_order")) {
+        notes.push("Вкажіть точне замовлення (наприклад: картопля фрі).");
+      }
+      if (missing.includes("unavailable_items")) {
+        notes.push("На жаль, такої позиції немає в асортименті.");
+      }
+
+      box.style.display = "block";
+      box.textContent = `Повідомлення клієнту: ${notes.join(" ")}`.trim();
+    }
+
+    document.getElementById("btnSearchOrder")?.addEventListener("click", searchOrderById);
+    document.getElementById("searchOrderId")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        searchOrderById();
+      }
+    });
+
+    const _origRenderResult = typeof renderResult === "function" ? renderResult : null;
+    if (_origRenderResult) {
+      renderResult = function(reqId, data) {
+        _origRenderResult(reqId, data);
+        updateMissingPrompt(data);
+      };
+    }
   </script>
 </body>
 </html>
